@@ -7,7 +7,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="小棋子圍棋">
 <title>小棋子圍棋</title>
-<meta name="claude:search" content="給小朋友玩的雙人圍棋，在 iPad 上輪流下。棋子有表情，氣少時會流汗或緊張發抖，相連的棋子會牽手。可選 9、13、19 路棋盤，支援悔棋、手順、自動提子、形勢估計與數地。">
+<meta name="claude:search" content="給小朋友玩的雙人圍棋，在 iPad 上輪流下。棋子有表情，氣少時會流汗或緊張發抖，相連的棋子會牽手。可選 9、13、19 路棋盤，支援悔棋、手順、自動提子、落子音效、形勢估計與數地。">
 <style>
   :root { --ink:#3b2f2f; --accent:#ff8a5b; --card:#fffaf0; }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
@@ -104,6 +104,7 @@
         <label class="tog"><input type="checkbox" id="tTerritory">顯示地盤</label>
         <label class="tog"><input type="checkbox" id="tHands">小手</label>
         <label class="tog"><input type="checkbox" id="tFaces">表情</label>
+        <label class="tog"><input type="checkbox" id="tSound">聲音</label>
       </div>
       <div class="row" style="margin-top:6px"><button id="bGallery">🎨 看所有造型</button></div>
     </div>
@@ -338,9 +339,45 @@ const DEFS = `<defs>
 const svg = document.getElementById("board");
 function readStore(k) { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } }
 const settings = Object.assign(
-  { size: 9, komi: 7.5, theme: "classic", numbers: false, territory: false, hands: true, faces: true },
+  { size: 9, komi: 7.5, theme: "classic", numbers: false, territory: false, hands: true, faces: true, sound: true },
   readStore("gk-settings") || {}
 );
+// ================= 音效（用 Web Audio 現場合成，不需要音檔） =================
+let actx = null;
+function tone(type, f0, f1, t, dur, vol) {
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.connect(g).connect(actx.destination); o.start(t); o.stop(t + dur + 0.02);
+}
+function sfx(kind, count = 1) {
+  if (!settings.sound) return;
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    if (actx.state === "suspended") actx.resume();
+    const t = actx.currentTime + 0.01;
+    if (kind === "stone") {
+      // 棋子敲在木頭棋盤上：短促的噪音 + 低音「叩」
+      const len = Math.floor(actx.sampleRate * 0.05), buf = actx.createBuffer(1, len, actx.sampleRate), d = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 5);
+      const src = actx.createBufferSource(), bp = actx.createBiquadFilter(), g = actx.createGain();
+      src.buffer = buf; bp.type = "bandpass"; bp.frequency.value = 1800; bp.Q.value = 1.2; g.gain.value = 1.2;
+      src.connect(bp).connect(g).connect(actx.destination); src.start(t);
+      tone("sine", 420, 150, t, 0.09, 0.45);
+    } else if (kind === "capture") {
+      // 吃子：一串可愛的「啵啵」聲
+      for (let k = 0; k < Math.min(count, 5); k++) tone("sine", 500 + k * 120, 1100 + k * 150, t + 0.12 + k * 0.08, 0.12, 0.3);
+    } else if (kind === "error") {
+      tone("triangle", 200, 140, t, 0.18, 0.35);
+    } else if (kind === "button") {
+      tone("sine", 900, 700, t, 0.05, 0.2);
+    } else if (kind === "end") {
+      [523, 659, 784, 1047].forEach((fq, k) => tone("triangle", fq, fq, t + k * 0.12, 0.2, 0.25));
+    }
+  } catch (e) { /* 不支援音效時安靜地略過 */ }
+}
+document.addEventListener("click", (e) => { if (e.target.closest("button")) sfx("button"); }, true);
+
 // 頁面內的確認視窗（不用瀏覽器的 confirm）
 function askConfirm(text, onYes) {
   const box = document.getElementById("ask");
@@ -507,10 +544,12 @@ svg.addEventListener("pointerup", (ev) => {
     if (!s.board[i]) return;
     const g = groupAt(s.board, i, N), isDead = scoring.dead.has(i);
     for (const k of g.stones) isDead ? scoring.dead.delete(k) : scoring.dead.add(k);
-    render(); return;
+    sfx("button"); render(); return;
   }
   const res = playOn(s, i, N);
-  if (!res.ok) { say(res.why); return; }
+  if (!res.ok) { sfx("error"); say(res.why); return; }
+  sfx("stone");
+  if (res.captured.length) sfx("capture", res.captured.length);
   commit(res.snap, i);
   captureFx = res.captured.map((k) => ({ i: k, c: s.toPlay === 1 ? 2 : 1 }));
   if (res.captured.length) {
@@ -540,7 +579,7 @@ document.getElementById("bPass").onclick = () => {
   const s = cur(), ns = passOn(s);
   commit(ns, -1);
   say(`${s.toPlay === 1 ? "黑棋" : "白棋"}停一手`, true);
-  if (ns.passes >= 2) { scoring = { dead: new Set() }; say("雙方都停手了，來數地吧！點死掉的棋子", true); }
+  if (ns.passes >= 2) { scoring = { dead: new Set() }; sfx("end"); say("雙方都停手了，來數地吧！點死掉的棋子", true); }
   render();
 };
 document.getElementById("bScore").onclick = () => {
@@ -558,7 +597,7 @@ const sSize = document.getElementById("sSize"), sKomi = document.getElementById(
 for (const [k, v] of Object.entries(THEMES)) sTheme.insertAdjacentHTML("beforeend", `<option value="${k}">${v}</option>`);
 function syncControls() {
   sSize.value = game.size; sKomi.value = game.komi; sTheme.value = settings.theme;
-  for (const [id, key] of [["tNumbers", "numbers"], ["tTerritory", "territory"], ["tHands", "hands"], ["tFaces", "faces"]])
+  for (const [id, key] of [["tNumbers", "numbers"], ["tTerritory", "territory"], ["tHands", "hands"], ["tFaces", "faces"], ["tSound", "sound"]])
     document.getElementById(id).checked = settings[key];
 }
 sSize.onchange = () => {
@@ -570,7 +609,7 @@ sSize.onchange = () => {
 };
 sKomi.onchange = () => { settings.komi = game.komi = +sKomi.value; saveAll(); render(); };
 sTheme.onchange = () => { settings.theme = sTheme.value; saveAll(); render(); };
-for (const [id, key] of [["tNumbers", "numbers"], ["tTerritory", "territory"], ["tHands", "hands"], ["tFaces", "faces"]])
+for (const [id, key] of [["tNumbers", "numbers"], ["tTerritory", "territory"], ["tHands", "hands"], ["tFaces", "faces"], ["tSound", "sound"]])
   document.getElementById(id).onchange = (e) => { settings[key] = e.target.checked; saveAll(); render(); };
 
 // 造型預覽
