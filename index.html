@@ -7,6 +7,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="小棋子圍棋">
 <title>小棋子圍棋</title>
+<meta name="claude:search" content="給小朋友玩的雙人圍棋，在 iPad 上輪流下。棋子有表情，氣少時會流汗或緊張發抖，相連的棋子會牽手。可選 9、13、19 路棋盤，支援悔棋、手順、自動提子、形勢估計與數地。">
 <style>
   :root { --ink:#3b2f2f; --accent:#ff8a5b; --card:#fffaf0; }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
@@ -109,6 +110,12 @@
   </div>
 </div>
 
+<div id="ask" class="overlay hidden">
+  <div class="sheet" style="text-align:center">
+    <p id="askText" style="font-size:18px;font-weight:700;margin:6px 0 14px"></p>
+    <div class="row" style="justify-content:center"><button id="askNo">取消</button><button id="askYes" class="primary">確定</button></div>
+  </div>
+</div>
 <div id="gallery" class="overlay hidden">
   <div class="sheet">
     <div class="row" style="justify-content:space-between">
@@ -329,10 +336,19 @@ const DEFS = `<defs>
 
 // ================= 遊戲狀態 =================
 const svg = document.getElementById("board");
+function readStore(k) { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } }
 const settings = Object.assign(
   { size: 9, komi: 7.5, theme: "classic", numbers: false, territory: false, hands: true, faces: true },
-  JSON.parse(localStorage.getItem("gk-settings") || "{}")
+  readStore("gk-settings") || {}
 );
+// 頁面內的確認視窗（不用瀏覽器的 confirm）
+function askConfirm(text, onYes) {
+  const box = document.getElementById("ask");
+  document.getElementById("askText").textContent = text;
+  box.classList.remove("hidden");
+  document.getElementById("askNo").onclick = () => box.classList.add("hidden");
+  document.getElementById("askYes").onclick = () => { box.classList.add("hidden"); onYes(); };
+}
 let game, scoring = null, captureFx = [], justPlayed = false, hover = -1;
 
 function newGame(size, komi) {
@@ -341,12 +357,14 @@ function newGame(size, komi) {
 }
 const cur = () => game.hist[game.ptr];
 function saveAll() {
-  localStorage.setItem("gk-settings", JSON.stringify(settings));
-  localStorage.setItem("gk-game", JSON.stringify({ size: game.size, komi: game.komi, moves: game.moves, ptr: game.ptr }));
+  try {
+    localStorage.setItem("gk-settings", JSON.stringify(settings));
+    localStorage.setItem("gk-game", JSON.stringify({ size: game.size, komi: game.komi, moves: game.moves, ptr: game.ptr }));
+  } catch (e) { /* 無法存檔時照常遊戲 */ }
 }
 function loadGame() {
   try {
-    const g = JSON.parse(localStorage.getItem("gk-game") || "null");
+    const g = readStore("gk-game");
     if (!g) return false;
     newGame(g.size, g.komi);
     for (const m of g.moves) {
@@ -531,8 +549,8 @@ document.getElementById("bScore").onclick = () => {
   render();
 };
 document.getElementById("bNew").onclick = () => {
-  if (game.moves.length && !confirm("要開始新的一局嗎？")) return;
-  newGame(settings.size, settings.komi); saveAll(); render();
+  const go = () => { newGame(settings.size, settings.komi); saveAll(); render(); };
+  game.moves.length ? askConfirm("要開始新的一局嗎？", go) : go();
 };
 
 // 設定
@@ -545,8 +563,10 @@ function syncControls() {
 }
 sSize.onchange = () => {
   const n = +sSize.value;
-  if (game.moves.length && !confirm("換棋盤大小會開始新的一局，確定嗎？")) { sSize.value = game.size; return; }
-  settings.size = n; newGame(n, settings.komi); saveAll(); render();
+  const go = () => { settings.size = n; newGame(n, settings.komi); saveAll(); syncControls(); render(); };
+  if (!game.moves.length) return go();
+  sSize.value = game.size;
+  askConfirm(`換成 ${n} 路棋盤會開始新的一局，確定嗎？`, go);
 };
 sKomi.onchange = () => { settings.komi = game.komi = +sKomi.value; saveAll(); render(); };
 sTheme.onchange = () => { settings.theme = sTheme.value; saveAll(); render(); };
