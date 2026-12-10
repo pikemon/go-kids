@@ -1,0 +1,587 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="小棋子圍棋">
+<title>小棋子圍棋</title>
+<style>
+  :root { --ink:#3b2f2f; --accent:#ff8a5b; --card:#fffaf0; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:#fbecd3; color:var(--ink);
+    font-family:-apple-system,"PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif;
+    touch-action:manipulation; -webkit-user-select:none; user-select:none; overflow:hidden; }
+  #app { display:flex; height:100vh; height:100dvh; gap:14px;
+    padding:max(12px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left)); }
+  #boardWrap { flex:1 1 auto; min-width:0; min-height:0; display:flex; align-items:center; justify-content:center; }
+  #board { width:100%; height:100%; touch-action:none; display:block; }
+  #panel { flex:0 0 310px; display:flex; flex-direction:column; gap:10px; overflow-y:auto; }
+  @media (orientation:portrait) {
+    #app { flex-direction:column; }
+    #panel { flex:0 0 auto; max-height:44vh; display:grid; grid-template-columns:1fr 1fr; align-content:start; }
+    #panel .wide { grid-column:1 / -1; }
+  }
+  .card { background:var(--card); border-radius:16px; padding:10px 12px; box-shadow:0 2px 0 #e3cfa8; }
+  h1 { font-size:20px; margin:0; display:flex; align-items:center; gap:8px; }
+  #turn { display:flex; align-items:center; gap:10px; font-size:20px; font-weight:700; }
+  #turn svg { width:44px; height:44px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .stat { font-size:15px; line-height:1.6; }
+  button { font:inherit; font-size:16px; font-weight:700; border:0; border-radius:12px; padding:10px 12px;
+    background:#ffe2c6; color:var(--ink); box-shadow:0 3px 0 #e8b98d; cursor:pointer; min-height:44px; }
+  button:active { transform:translateY(2px); box-shadow:0 1px 0 #e8b98d; }
+  button.primary { background:var(--accent); color:#fff; box-shadow:0 3px 0 #d0683f; }
+  button:disabled { opacity:.4; }
+  .btns { display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px; }
+  select { font:inherit; font-size:15px; padding:6px 8px; border-radius:10px; border:2px solid #e8c9a3; background:#fff; }
+  label.tog { display:flex; align-items:center; gap:6px; font-size:15px; padding:4px 0; }
+  label.tog input { width:22px; height:22px; accent-color:var(--accent); }
+  .settings { display:grid; grid-template-columns:auto 1fr; gap:6px 10px; align-items:center; font-size:15px; }
+  #winbar { height:18px; border-radius:9px; overflow:hidden; background:#f4f4f4; border:2px solid #c9b79c; display:flex; }
+  #winbar .b { background:#2b2b2b; transition:width .4s; }
+  #msg { min-height:22px; font-size:15px; color:#c0392b; font-weight:700; }
+  .muted { color:#8a7a68; font-size:13px; }
+  /* 棋子動畫 */
+  .shake { animation:shake .35s infinite; transform-box:fill-box; transform-origin:center; }
+  @keyframes shake { 0%{transform:translate(0,0)} 25%{transform:translate(-.025px,.01px)} 50%{transform:translate(.02px,-.015px)} 75%{transform:translate(-.015px,-.01px)} 100%{transform:translate(0,0)} }
+  .pop { animation:pop .25s ease-out; transform-box:fill-box; transform-origin:center; }
+  @keyframes pop { from{transform:scale(1.35)} to{transform:scale(1)} }
+  .poof { animation:poof .55s ease-in forwards; transform-box:fill-box; transform-origin:center; }
+  @keyframes poof { 0%{transform:scale(1);opacity:1} 40%{transform:scale(1.15) rotate(-10deg);opacity:1} 100%{transform:scale(0) rotate(40deg);opacity:0} }
+  .ghost { opacity:.45; pointer-events:none; }
+  /* 造型預覽 */
+  .overlay { position:fixed; inset:0; background:rgba(60,40,20,.45); display:flex; align-items:center; justify-content:center; z-index:10; }
+  .overlay.hidden { display:none; }
+  .sheet { background:#fffaf0; border-radius:20px; padding:16px 18px; max-width:min(860px,94vw); max-height:90vh; overflow:auto; }
+  .theme { border-top:2px dashed #ecd5b4; padding:10px 0; }
+  .theme h3 { margin:4px 0 8px; display:flex; align-items:center; gap:10px; }
+  .grid { display:flex; flex-wrap:wrap; gap:10px; }
+  .cell { text-align:center; font-size:13px; }
+  .cell svg { width:78px; height:78px; display:block; background:#e9c27f; border-radius:12px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="boardWrap"><svg id="board" xmlns="http://www.w3.org/2000/svg"></svg></div>
+  <div id="panel">
+    <div class="card wide">
+      <h1>⚫⚪ 小棋子圍棋</h1>
+      <div id="turn" style="margin-top:6px"></div>
+      <div id="msg"></div>
+    </div>
+    <div class="card">
+      <div class="stat" id="stats"></div>
+    </div>
+    <div class="card">
+      <div class="stat" id="estimate"></div>
+      <div id="winbar"><div class="b"></div></div>
+      <div class="muted" id="wintext"></div>
+    </div>
+    <div class="card wide">
+      <div class="btns">
+        <button id="bUndo">↶ 悔棋</button>
+        <button id="bBack5">⏪ 退5步</button>
+        <button id="bRedo">↷ 重下</button>
+        <button id="bPass">✋ 停一手</button>
+        <button id="bScore">🧮 數地</button>
+        <button id="bNew" class="primary">🆕 新局</button>
+      </div>
+    </div>
+    <div class="card wide">
+      <div class="settings">
+        <span>棋盤</span>
+        <select id="sSize"><option value="9">9 × 9（入門）</option><option value="13">13 × 13</option><option value="19">19 × 19（正式）</option></select>
+        <span>貼目</span>
+        <select id="sKomi"><option value="0">0 目</option><option value="5.5">5.5 目</option><option value="6.5">6.5 目</option><option value="7.5">7.5 目</option></select>
+        <span>造型</span>
+        <select id="sTheme"></select>
+      </div>
+      <div class="row" style="margin-top:6px">
+        <label class="tog"><input type="checkbox" id="tNumbers">顯示手順</label>
+        <label class="tog"><input type="checkbox" id="tTerritory">顯示地盤</label>
+        <label class="tog"><input type="checkbox" id="tHands">小手</label>
+        <label class="tog"><input type="checkbox" id="tFaces">表情</label>
+      </div>
+      <div class="row" style="margin-top:6px"><button id="bGallery">🎨 看所有造型</button></div>
+    </div>
+  </div>
+</div>
+
+<div id="gallery" class="overlay hidden">
+  <div class="sheet">
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">🎨 棋子造型參考</h2>
+      <button id="bCloseGallery">關閉</button>
+    </div>
+    <p class="muted">表情：3 氣以上開心 😊、剩 2 氣流小汗 😅、剩 1 氣很緊張還會發抖 😱。直線相鄰的棋子用粗手牽著，斜著連接用細手。</p>
+    <div id="galleryBody"></div>
+  </div>
+</div>
+
+<script>
+"use strict";
+// ================= 規則（棋盤邏輯） =================
+const R = 0.39; // 棋子半徑（格距 = 1）
+const nbCache = {};
+function neighbors(N) {
+  if (nbCache[N]) return nbCache[N];
+  const out = [];
+  for (let i = 0; i < N * N; i++) {
+    const r = Math.floor(i / N), c = i % N, l = [];
+    if (r > 0) l.push(i - N);
+    if (r < N - 1) l.push(i + N);
+    if (c > 0) l.push(i - 1);
+    if (c < N - 1) l.push(i + 1);
+    out.push(l);
+  }
+  return (nbCache[N] = out);
+}
+function groupAt(b, i, N) {
+  const color = b[i], nb = neighbors(N), seen = new Set([i]), stones = [i], libs = new Set();
+  for (let k = 0; k < stones.length; k++) {
+    for (const j of nb[stones[k]]) {
+      if (b[j] === 0) libs.add(j);
+      else if (b[j] === color && !seen.has(j)) { seen.add(j); stones.push(j); }
+    }
+  }
+  return { stones, libs };
+}
+function emptySnap(N) {
+  return { board: new Int8Array(N * N), nums: new Int16Array(N * N), toPlay: 1, caps: [0, 0, 0], ko: -1, last: -1, passes: 0, n: 0 };
+}
+function playOn(s, i, N) {
+  if (s.board[i]) return { ok: false, why: "這裡已經有棋子了" };
+  if (i === s.ko) return { ok: false, why: "打劫！要先在別的地方下一手，才能提回來喔" };
+  const b = s.board.slice(), c = s.toPlay, o = 3 - c, nb = neighbors(N);
+  b[i] = c;
+  const captured = [];
+  for (const j of nb[i]) {
+    if (b[j] === o) {
+      const g = groupAt(b, j, N);
+      if (g.libs.size === 0) for (const k of g.stones) { b[k] = 0; captured.push(k); }
+    }
+  }
+  const me = groupAt(b, i, N);
+  if (me.libs.size === 0) return { ok: false, why: "這裡下下去自己就沒有氣了（不能自殺）" };
+  const ko = (captured.length === 1 && me.stones.length === 1 && me.libs.size === 1) ? captured[0] : -1;
+  const nums = s.nums.slice(); nums[i] = s.n + 1;
+  for (const k of captured) nums[k] = 0;
+  const caps = s.caps.slice(); caps[c] += captured.length;
+  return { ok: true, captured, snap: { board: b, nums, toPlay: o, caps, ko, last: i, passes: 0, n: s.n + 1 } };
+}
+function passOn(s) {
+  return { board: s.board.slice(), nums: s.nums.slice(), toPlay: 3 - s.toPlay, caps: s.caps.slice(), ko: -1, last: -1, passes: s.passes + 1, n: s.n + 1 };
+}
+
+// ================= 形勢判斷（簡易影響力估計） =================
+const W = [0, 6, 3, 1.5, 0.75];
+function estimate(s, N, komi) {
+  const b = s.board, inf = new Float32Array(N * N);
+  for (let i = 0; i < N * N; i++) {
+    if (!b[i]) continue;
+    const sg = b[i] === 1 ? 1 : -1, r = Math.floor(i / N), c = i % N;
+    for (let dr = -4; dr <= 4; dr++) for (let dc = -4; dc <= 4; dc++) {
+      const d = Math.abs(dr) + Math.abs(dc);
+      if (d === 0 || d > 4) continue;
+      const rr = r + dr, cc = c + dc;
+      if (rr < 0 || cc < 0 || rr >= N || cc >= N) continue;
+      inf[rr * N + cc] += sg * W[d];
+    }
+  }
+  const owner = new Int8Array(N * N);
+  let black = 0, white = 0, empty = 0;
+  for (let i = 0; i < N * N; i++) {
+    if (b[i] === 1) black++;
+    else if (b[i] === 2) white++;
+    else {
+      empty++;
+      if (inf[i] >= 2.5) { owner[i] = 1; black++; }
+      else if (inf[i] <= -2.5) { owner[i] = 2; white++; }
+    }
+  }
+  const lead = black - (white + komi);
+  const spread = 2 + 1.2 * N * (empty / (N * N));
+  const wrBlack = 1 / (1 + Math.exp(-lead / spread));
+  return { owner, black, white: white + komi, lead, wrBlack };
+}
+// 終局數子（中國規則：子 + 地），dead 為標記為死子的位置
+function finalScore(s, N, dead, komi) {
+  const b = s.board.slice();
+  for (const i of dead) b[i] = 0;
+  const nb = neighbors(N), owner = new Int8Array(N * N), seen = new Uint8Array(N * N);
+  let black = 0, white = 0;
+  for (let i = 0; i < N * N; i++) {
+    if (b[i] === 1) black++;
+    else if (b[i] === 2) white++;
+    else if (!seen[i]) {
+      const region = [i], borders = new Set(); seen[i] = 1;
+      for (let k = 0; k < region.length; k++) for (const j of nb[region[k]]) {
+        if (b[j] === 0) { if (!seen[j]) { seen[j] = 1; region.push(j); } }
+        else borders.add(b[j]);
+      }
+      if (borders.size === 1) {
+        const who = [...borders][0];
+        for (const k of region) owner[k] = who;
+        if (who === 1) black += region.length; else white += region.length;
+      }
+    }
+  }
+  return { owner, black, white: white + komi, lead: black - white - komi };
+}
+
+// ================= 棋子造型 =================
+const THEMES = {
+  classic: "😊 圓圓臉",
+  cat: "🐱 小貓咪",
+  monster: "👾 小怪獸",
+  chick: "🐣 小雞與小烏鴉",
+};
+const STATE_NAMES = { calm: "開心（3 氣以上）", worry: "流汗（剩 2 氣）", panic: "緊張（剩 1 氣）" };
+function f(n) { return +n.toFixed(3); }
+function stoneSVG(x, y, color, state, theme, opt = {}) {
+  const black = color === 1;
+  const fc = black ? "#fff" : "#333";
+  const edge = black ? "#000" : "#9a9a9a";
+  const base = black ? "#2a2a2a" : "#f6f6f6";
+  let s = `<g transform="translate(${x},${y})"${opt.opacity ? ` opacity="${opt.opacity}"` : ""}><g class="${opt.cls || ""}"><g class="${state === "panic" && !opt.still ? "shake" : ""}">`;
+  // 造型：身體後面的部分
+  if (theme === "cat") {
+    s += `<path d="M-.37 -.12 L-.33 -.52 L-.07 -.37 Z M.37 -.12 L.33 -.52 L.07 -.37 Z" fill="${base}" stroke="${edge}" stroke-width=".02" stroke-linejoin="round"/>`;
+    s += `<path d="M-.31 -.2 L-.3 -.43 L-.15 -.34 Z M.31 -.2 L.3 -.43 L.15 -.34 Z" fill="#f7a5b8"/>`;
+  } else if (theme === "monster") {
+    s += `<path d="M-.27 -.28 Q-.36 -.5 -.24 -.58 Q-.2 -.42 -.1 -.36 Z M.27 -.28 Q.36 -.5 .24 -.58 Q.2 -.42 .1 -.36 Z" fill="#ffcf5c" stroke="#b8860b" stroke-width=".02"/>`;
+  } else if (theme === "chick") {
+    s += black
+      ? `<path d="M-.05 -.38 Q-.02 -.56 .1 -.5 Q.02 -.46 .05 -.38 Z" fill="#2a2a2a" stroke="#000" stroke-width=".02"/>`
+      : `<path d="M-.08 -.38 Q-.12 -.55 0 -.5 Q.06 -.58 .1 -.45 Q.12 -.4 .06 -.37 Z" fill="#ffe27a" stroke="#d9a400" stroke-width=".02"/>`;
+  }
+  // 影子 + 身體
+  s += `<circle cx=".03" cy=".04" r="${R}" fill="rgba(0,0,0,.25)"/>`;
+  const bodyFill = theme === "chick" && !black ? "url(#gy)" : black ? "url(#gb)" : "url(#gw)";
+  s += `<circle r="${R}" fill="${bodyFill}" stroke="${theme === "chick" && !black ? "#d9a400" : edge}" stroke-width=".02"/>`;
+  if (opt.faces !== false) s += faceSVG(state, black, fc, theme);
+  if (theme === "cat" && opt.faces !== false) {
+    s += `<path d="M-.17 .06 L-.36 .02 M-.17 .1 L-.36 .13 M.17 .06 L.36 .02 M.17 .1 L.36 .13" stroke="${fc}" stroke-width=".014" stroke-linecap="round" opacity=".8"/>`;
+  }
+  s += `</g></g>`;
+  if (opt.num) {
+    const n = opt.num, fs = n < 100 ? 0.2 : 0.15;
+    s += `<circle cx=".26" cy=".26" r=".17" fill="${black ? "#fff" : "#333"}" stroke="${black ? "#000" : "#fff"}" stroke-width=".02"/>`;
+    s += `<text x=".26" y=".265" font-size="${fs}" font-weight="700" text-anchor="middle" dominant-baseline="central" fill="${black ? "#000" : "#fff"}" font-family="-apple-system,Helvetica,sans-serif">${n}</text>`;
+  }
+  if (opt.last) s += `<circle r=".47" fill="none" stroke="#ff5a5a" stroke-width=".05"/>`;
+  s += `</g>`;
+  return s;
+}
+function drop(x, y, sc) {
+  return `<path transform="translate(${x},${y}) scale(${sc})" d="M0 -.1 Q.06 0 .045 .03 Q0 .08 -.045 .03 Q-.06 0 0 -.1 Z" fill="#7fd0ff" stroke="#2a8bd1" stroke-width=".015"/>`;
+}
+function faceSVG(state, black, fc, theme) {
+  let s = "";
+  const cheek = `<circle cx="-.23" cy=".08" r=".06" fill="#ff8fa3" opacity="${black ? .55 : .45}"/><circle cx=".23" cy=".08" r=".06" fill="#ff8fa3" opacity="${black ? .55 : .45}"/>`;
+  const beak = theme === "chick" ? `<path d="M-.06 .06 L.06 .06 L0 .14 Z" fill="#ff9f1c" stroke="#c96f00" stroke-width=".015"/>` : "";
+  if (state === "calm") {
+    s += `<circle cx="-.13" cy="-.06" r=".045" fill="${fc}"/><circle cx=".13" cy="-.06" r=".045" fill="${fc}"/>`;
+    s += cheek;
+    s += beak || `<path d="M-.12 .07 Q0 .21 .12 .07" stroke="${fc}" stroke-width=".035" fill="none" stroke-linecap="round"/>`;
+    if (theme === "monster") s += `<path d="M-.07 .12 L-.045 .17 L-.02 .13 M.07 .12 L.045 .17 L.02 .13" stroke="${fc}" stroke-width=".02" fill="${black ? "#fff" : "#fff"}"/>`;
+  } else if (state === "worry") {
+    s += `<path d="M-.21 -.15 L-.07 -.2 M.21 -.15 L.07 -.2" stroke="${fc}" stroke-width=".03" stroke-linecap="round"/>`;
+    s += `<circle cx="-.13" cy="-.06" r=".045" fill="${fc}"/><circle cx=".13" cy="-.06" r=".045" fill="${fc}"/>`;
+    s += cheek;
+    s += beak || `<path d="M-.11 .12 Q-.055 .07 0 .12 Q.055 .17 .11 .12" stroke="${fc}" stroke-width=".03" fill="none" stroke-linecap="round"/>`;
+    s += drop(.29, -.17, 1);
+  } else if (state === "panic") {
+    s += `<path d="M-.23 -.2 L-.07 -.25 M.23 -.2 L.07 -.25" stroke="${fc}" stroke-width=".03" stroke-linecap="round"/>`;
+    s += `<circle cx="-.13" cy="-.06" r=".085" fill="#fff" stroke="#333" stroke-width=".02"/><circle cx=".13" cy="-.06" r=".085" fill="#fff" stroke="#333" stroke-width=".02"/>`;
+    s += `<circle cx="-.13" cy="-.05" r=".035" fill="#222"/><circle cx=".13" cy="-.05" r=".035" fill="#222"/>`;
+    s += beak ? `<path d="M-.07 .06 L.07 .06 L0 .2 Z" fill="#ff9f1c" stroke="#c96f00" stroke-width=".015"/>`
+              : `<ellipse cx="0" cy=".15" rx=".07" ry=".06" fill="#7a1f2b" stroke="${fc}" stroke-width=".02"/>`;
+    s += drop(.3, -.2, 1.25) + drop(-.31, -.12, 1);
+  } else if (state === "dead") {
+    s += `<path d="M-.18 -.11 L-.08 -.01 M-.08 -.11 L-.18 -.01 M.08 -.11 L.18 -.01 M.18 -.11 L.08 -.01" stroke="${fc}" stroke-width=".03" stroke-linecap="round"/>`;
+    s += `<path d="M-.09 .13 L.09 .13" stroke="${fc}" stroke-width=".03" stroke-linecap="round"/>`;
+  }
+  return s;
+}
+// 小手：粗手（直線相鄰）、細手（斜連）
+function armSVG(x1, y1, x2, y2, color, thick) {
+  const black = color === 1;
+  const col = black ? "#2f2f2f" : "#f8f8f8", edge = black ? "#000" : "#8a8a8a";
+  const w = thick ? 0.18 : 0.06, hr = thick ? 0.1 : 0.055;
+  const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+  const dx = (x2 - x1), dy = (y2 - y1), len = Math.hypot(dx, dy), ux = dx / len, uy = dy / len;
+  let s = `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${edge}" stroke-width="${w + 0.035}" stroke-linecap="round"/>`;
+  s += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${col}" stroke-width="${w}" stroke-linecap="round"/>`;
+  const o = hr * 0.55;
+  s += `<circle cx="${f(mx - ux * o)}" cy="${f(my - uy * o)}" r="${hr}" fill="${col}" stroke="${edge}" stroke-width=".022"/>`;
+  s += `<circle cx="${f(mx + ux * o)}" cy="${f(my + uy * o)}" r="${hr}" fill="${col}" stroke="${edge}" stroke-width=".022"/>`;
+  return s;
+}
+const DEFS = `<defs>
+  <radialGradient id="gb" cx=".35" cy=".3" r=".75"><stop offset="0" stop-color="#666"/><stop offset=".5" stop-color="#2a2a2a"/><stop offset="1" stop-color="#0d0d0d"/></radialGradient>
+  <radialGradient id="gw" cx=".35" cy=".3" r=".8"><stop offset="0" stop-color="#fff"/><stop offset=".7" stop-color="#f0f0f0"/><stop offset="1" stop-color="#cfcfcf"/></radialGradient>
+  <radialGradient id="gy" cx=".35" cy=".3" r=".8"><stop offset="0" stop-color="#fff7c2"/><stop offset=".7" stop-color="#ffe680"/><stop offset="1" stop-color="#f2c94c"/></radialGradient>
+  <linearGradient id="wood" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f1cf8e"/><stop offset="1" stop-color="#ddb06a"/></linearGradient>
+</defs>`;
+
+// ================= 遊戲狀態 =================
+const svg = document.getElementById("board");
+const settings = Object.assign(
+  { size: 9, komi: 7.5, theme: "classic", numbers: false, territory: false, hands: true, faces: true },
+  JSON.parse(localStorage.getItem("gk-settings") || "{}")
+);
+let game, scoring = null, captureFx = [], justPlayed = false, hover = -1;
+
+function newGame(size, komi) {
+  game = { size, komi, hist: [emptySnap(size)], moves: [], ptr: 0 };
+  scoring = null;
+}
+const cur = () => game.hist[game.ptr];
+function saveAll() {
+  localStorage.setItem("gk-settings", JSON.stringify(settings));
+  localStorage.setItem("gk-game", JSON.stringify({ size: game.size, komi: game.komi, moves: game.moves, ptr: game.ptr }));
+}
+function loadGame() {
+  try {
+    const g = JSON.parse(localStorage.getItem("gk-game") || "null");
+    if (!g) return false;
+    newGame(g.size, g.komi);
+    for (const m of g.moves) {
+      const s = cur();
+      const ns = m < 0 ? passOn(s) : playOn(s, m, g.size).snap;
+      if (!ns) break;
+      game.hist.push(ns); game.moves.push(m); game.ptr++;
+    }
+    game.ptr = Math.min(g.ptr, game.hist.length - 1);
+    return true;
+  } catch (e) { return false; }
+}
+function commit(snap, move) {
+  game.hist = game.hist.slice(0, game.ptr + 1);
+  game.moves = game.moves.slice(0, game.ptr);
+  game.hist.push(snap); game.moves.push(move); game.ptr++;
+  saveAll();
+}
+let msgTimer;
+function say(t, ok) {
+  const m = document.getElementById("msg");
+  m.textContent = t; m.style.color = ok ? "#2e8b57" : "#c0392b";
+  clearTimeout(msgTimer); msgTimer = setTimeout(() => (m.textContent = ""), 3000);
+}
+
+// ================= 畫面 =================
+function starPoints(N) {
+  const p = N === 9 ? [2, 4, 6] : N === 13 ? [3, 6, 9] : N === 19 ? [3, 9, 15] : [];
+  const out = [];
+  for (const r of p) for (const c of p) if (N !== 9 || (r !== 4) === (c !== 4)) out.push([r, c]);
+  return out;
+}
+function render() {
+  const N = game.size, s = cur(), b = s.board;
+  const P = (i) => [i % N + 1, Math.floor(i / N) + 1];
+  let h = DEFS;
+  h += `<rect x=".1" y=".1" width="${N + 0.8}" height="${N + 0.8}" rx=".35" fill="url(#wood)" stroke="#b98a45" stroke-width=".06"/>`;
+  for (let k = 1; k <= N; k++) {
+    h += `<line x1="1" y1="${k}" x2="${N}" y2="${k}" stroke="#7a5a2e" stroke-width=".035"/>`;
+    h += `<line x1="${k}" y1="1" x2="${k}" y2="${N}" stroke="#7a5a2e" stroke-width=".035"/>`;
+  }
+  for (const [r, c] of starPoints(N)) h += `<circle cx="${c + 1}" cy="${r + 1}" r=".1" fill="#7a5a2e"/>`;
+
+  // 地盤
+  let owner = null;
+  if (scoring) owner = finalScore(s, N, scoring.dead, game.komi).owner;
+  else if (settings.territory) owner = estimate(s, N, game.komi).owner;
+  if (owner) for (let i = 0; i < N * N; i++) {
+    const own = owner[i];
+    if (!own || (b[i] && !(scoring && scoring.dead.has(i)))) continue;
+    const [x, y] = P(i);
+    h += `<rect x="${x - .16}" y="${y - .16}" width=".32" height=".32" rx=".06" fill="${own === 1 ? "#222" : "#fff"}" stroke="${own === 1 ? "none" : "#999"}" stroke-width=".02" opacity=".7"/>`;
+  }
+
+  // 小手
+  if (settings.hands) {
+    for (let i = 0; i < N * N; i++) {
+      const c = b[i]; if (!c) continue;
+      const r = Math.floor(i / N), col = i % N, [x, y] = P(i);
+      const at = (rr, cc) => (rr >= 0 && cc >= 0 && rr < N && cc < N) ? b[rr * N + cc] : -1;
+      if (at(r, col + 1) === c) h += armSVG(x, y, x + 1, y, c, true);
+      if (at(r + 1, col) === c) h += armSVG(x, y, x, y + 1, c, true);
+      if (at(r + 1, col + 1) === c && at(r, col + 1) !== c && at(r + 1, col) !== c) h += armSVG(x, y, x + 1, y + 1, c, false);
+      if (at(r + 1, col - 1) === c && at(r, col - 1) !== c && at(r + 1, col) !== c) h += armSVG(x, y, x - 1, y + 1, c, false);
+    }
+  }
+
+  // 棋子
+  const libsOf = new Int16Array(N * N).fill(-1);
+  for (let i = 0; i < N * N; i++) {
+    if (!b[i] || libsOf[i] >= 0) continue;
+    const g = groupAt(b, i, N);
+    for (const k of g.stones) libsOf[k] = g.libs.size;
+  }
+  for (let i = 0; i < N * N; i++) {
+    if (!b[i]) continue;
+    const [x, y] = P(i), dead = scoring && scoring.dead.has(i);
+    const state = dead ? "dead" : libsOf[i] >= 3 ? "calm" : libsOf[i] === 2 ? "worry" : "panic";
+    h += stoneSVG(x, y, b[i], settings.faces ? state : "none", settings.theme, {
+      num: settings.numbers ? s.nums[i] : 0,
+      last: i === s.last && !scoring,
+      cls: justPlayed && i === s.last ? "pop" : "",
+      opacity: dead ? .5 : 0,
+      faces: settings.faces,
+    });
+  }
+  // 預覽（滑鼠）
+  if (hover >= 0 && !b[hover] && !scoring) {
+    const [x, y] = P(hover);
+    h += `<g class="ghost">${stoneSVG(x, y, s.toPlay, "calm", settings.theme, { still: true, faces: settings.faces })}</g>`;
+  }
+  // 被提的棋子消失動畫
+  for (const fx of captureFx) {
+    const [x, y] = P(fx.i);
+    h += stoneSVG(x, y, fx.c, "panic", settings.theme, { cls: "poof", still: true, faces: settings.faces });
+  }
+  svg.setAttribute("viewBox", `0 0 ${N + 1} ${N + 1}`);
+  svg.innerHTML = h;
+  justPlayed = false;
+  renderPanel();
+}
+function renderPanel() {
+  const s = cur(), N = game.size;
+  const who = s.toPlay === 1 ? "黑棋" : "白棋";
+  document.getElementById("turn").innerHTML =
+    `<svg viewBox="-.5 -.65 1 1.15">${DEFS}${stoneSVG(0, 0, s.toPlay, "calm", settings.theme, { still: true })}</svg>` +
+    (scoring ? "數地中：點死掉的棋子" : `輪到 ${who}`);
+  document.getElementById("stats").innerHTML =
+    `第 <b>${s.n}</b> 手<br>黑棋吃掉 <b>${s.caps[1]}</b> 顆<br>白棋吃掉 <b>${s.caps[2]}</b> 顆`;
+  let e, title;
+  if (scoring) { e = finalScore(s, N, scoring.dead, game.komi); e.wrBlack = e.lead > 0 ? 1 : 0; title = "終局數地（子＋地）"; }
+  else { e = estimate(s, N, game.komi); title = "現在形勢（估計）"; }
+  document.getElementById("estimate").innerHTML =
+    `<b>${title}</b><br>⚫ 黑：${e.black} 目<br>⚪ 白：${e.white} 目 <span class="muted">（含貼目 ${game.komi}）</span>`;
+  document.querySelector("#winbar .b").style.width = (e.wrBlack * 100).toFixed(0) + "%";
+  const lead = Math.abs(e.lead).toFixed(1).replace(/\.0$/, "");
+  document.getElementById("wintext").textContent = scoring
+    ? (e.lead > 0 ? `黑棋贏 ${lead} 目！🎉` : e.lead < 0 ? `白棋贏 ${lead} 目！🎉` : "平手！")
+    : `黑勝率約 ${Math.round(e.wrBlack * 100)}%・白 ${100 - Math.round(e.wrBlack * 100)}%（${e.lead >= 0 ? "黑" : "白"}領先約 ${lead} 目）`;
+  document.getElementById("bUndo").disabled = game.ptr === 0;
+  document.getElementById("bBack5").disabled = game.ptr === 0;
+  document.getElementById("bRedo").disabled = game.ptr >= game.hist.length - 1;
+  document.getElementById("bScore").textContent = scoring ? "▶ 繼續下" : "🧮 數地";
+  document.getElementById("bPass").disabled = !!scoring;
+}
+
+// ================= 操作 =================
+function pointFromEvent(ev) {
+  const pt = svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY;
+  const p = pt.matrixTransform(svg.getScreenCTM().inverse());
+  const N = game.size, c = Math.round(p.x) - 1, r = Math.round(p.y) - 1;
+  if (r < 0 || c < 0 || r >= N || c >= N) return -1;
+  if (Math.hypot(p.x - (c + 1), p.y - (r + 1)) > 0.55) return -1;
+  return r * N + c;
+}
+svg.addEventListener("pointerup", (ev) => {
+  const i = pointFromEvent(ev); if (i < 0) return;
+  const s = cur(), N = game.size;
+  if (scoring) {
+    if (!s.board[i]) return;
+    const g = groupAt(s.board, i, N), isDead = scoring.dead.has(i);
+    for (const k of g.stones) isDead ? scoring.dead.delete(k) : scoring.dead.add(k);
+    render(); return;
+  }
+  const res = playOn(s, i, N);
+  if (!res.ok) { say(res.why); return; }
+  commit(res.snap, i);
+  captureFx = res.captured.map((k) => ({ i: k, c: s.toPlay === 1 ? 2 : 1 }));
+  if (res.captured.length) {
+    say(`吃掉 ${res.captured.length} 顆！`, true);
+    setTimeout(() => { captureFx = []; render(); }, 600);
+  }
+  justPlayed = true; hover = -1;
+  render();
+});
+svg.addEventListener("pointermove", (ev) => {
+  if (ev.pointerType !== "mouse") return;
+  const i = pointFromEvent(ev);
+  if (i !== hover) { hover = i; render(); }
+});
+svg.addEventListener("pointerleave", () => { if (hover >= 0) { hover = -1; render(); } });
+
+function stepBack(k) {
+  scoring = null; captureFx = [];
+  game.ptr = Math.max(0, game.ptr - k); saveAll(); render();
+}
+document.getElementById("bUndo").onclick = () => stepBack(1);
+document.getElementById("bBack5").onclick = () => stepBack(5);
+document.getElementById("bRedo").onclick = () => {
+  if (game.ptr < game.hist.length - 1) { scoring = null; game.ptr++; justPlayed = true; saveAll(); render(); }
+};
+document.getElementById("bPass").onclick = () => {
+  const s = cur(), ns = passOn(s);
+  commit(ns, -1);
+  say(`${s.toPlay === 1 ? "黑棋" : "白棋"}停一手`, true);
+  if (ns.passes >= 2) { scoring = { dead: new Set() }; say("雙方都停手了，來數地吧！點死掉的棋子", true); }
+  render();
+};
+document.getElementById("bScore").onclick = () => {
+  scoring = scoring ? null : { dead: new Set() };
+  if (scoring) say("點一下死掉的棋子，會把整塊標記成死子", true);
+  render();
+};
+document.getElementById("bNew").onclick = () => {
+  if (game.moves.length && !confirm("要開始新的一局嗎？")) return;
+  newGame(settings.size, settings.komi); saveAll(); render();
+};
+
+// 設定
+const sSize = document.getElementById("sSize"), sKomi = document.getElementById("sKomi"), sTheme = document.getElementById("sTheme");
+for (const [k, v] of Object.entries(THEMES)) sTheme.insertAdjacentHTML("beforeend", `<option value="${k}">${v}</option>`);
+function syncControls() {
+  sSize.value = game.size; sKomi.value = game.komi; sTheme.value = settings.theme;
+  for (const [id, key] of [["tNumbers", "numbers"], ["tTerritory", "territory"], ["tHands", "hands"], ["tFaces", "faces"]])
+    document.getElementById(id).checked = settings[key];
+}
+sSize.onchange = () => {
+  const n = +sSize.value;
+  if (game.moves.length && !confirm("換棋盤大小會開始新的一局，確定嗎？")) { sSize.value = game.size; return; }
+  settings.size = n; newGame(n, settings.komi); saveAll(); render();
+};
+sKomi.onchange = () => { settings.komi = game.komi = +sKomi.value; saveAll(); render(); };
+sTheme.onchange = () => { settings.theme = sTheme.value; saveAll(); render(); };
+for (const [id, key] of [["tNumbers", "numbers"], ["tTerritory", "territory"], ["tHands", "hands"], ["tFaces", "faces"]])
+  document.getElementById(id).onchange = (e) => { settings[key] = e.target.checked; saveAll(); render(); };
+
+// 造型預覽
+function cellSVG(content, vb = "-.62 -.72 1.24 1.3") { return `<svg viewBox="${vb}">${DEFS}${content}</svg>`; }
+function buildGallery() {
+  let h = "";
+  for (const [k, name] of Object.entries(THEMES)) {
+    h += `<div class="theme"><h3>${name} <button data-theme="${k}">用這款</button></h3><div class="grid">`;
+    for (const color of [1, 2]) for (const st of ["calm", "worry", "panic"]) {
+      h += `<div class="cell">${cellSVG(stoneSVG(0, 0, color, st, k, {}))}${color === 1 ? "黑" : "白"}・${STATE_NAMES[st]}</div>`;
+    }
+    // 小手示範：直連 + 斜連
+    const demo = armSVG(0, 0, 1, 0, 1, true) + armSVG(1, 0, 2, 1, 1, false) +
+      stoneSVG(0, 0, 1, "calm", k, { still: true }) + stoneSVG(1, 0, 1, "calm", k, { still: true }) + stoneSVG(2, 1, 1, "worry", k, { still: true });
+    h += `<div class="cell"><svg viewBox="-.6 -.75 3.2 2.3" style="width:160px">${DEFS}${demo}</svg>粗手＝直連・細手＝斜連</div>`;
+    h += `</div></div>`;
+  }
+  document.getElementById("galleryBody").innerHTML = h;
+  document.querySelectorAll("#galleryBody button[data-theme]").forEach((btn) => btn.onclick = () => {
+    settings.theme = btn.dataset.theme; saveAll(); syncControls(); render();
+    document.getElementById("gallery").classList.add("hidden");
+  });
+}
+document.getElementById("bGallery").onclick = () => { buildGallery(); document.getElementById("gallery").classList.remove("hidden"); };
+document.getElementById("bCloseGallery").onclick = () => document.getElementById("gallery").classList.add("hidden");
+
+// 啟動
+if (!loadGame()) newGame(settings.size, settings.komi);
+syncControls();
+render();
+if (location.hash === "#gallery") document.getElementById("bGallery").onclick();
+</script>
+</body>
+</html>
