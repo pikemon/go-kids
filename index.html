@@ -7,7 +7,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="小棋子圍棋">
 <title>小棋子圍棋</title>
-<meta name="claude:search" content="給小朋友玩的雙人圍棋，在 iPad 上輪流下。棋子有表情，氣少時會流汗或緊張發抖，相連的棋子會牽手。可選 9、13、19 路棋盤，支援悔棋、手順、自動提子、落子音效、形勢估計與數地。">
+<meta name="claude:search" content="給小朋友玩的圍棋，可以在 iPad 上兩人輪流下，也可以跟電腦下（簡單／普通）。棋子有表情，氣少時會流汗或緊張發抖，相連的棋子會牽手。可選 9、13、19 路棋盤，支援悔棋、手順、自動提子、落子音效、形勢估計與數地。">
 <style>
   :root { --ink:#3b2f2f; --accent:#ff8a5b; --card:#fffaf0; }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
@@ -52,6 +52,9 @@
   .poof { animation:poof .55s ease-in forwards; transform-box:fill-box; transform-origin:center; }
   @keyframes poof { 0%{transform:scale(1);opacity:1} 40%{transform:scale(1.15) rotate(-10deg);opacity:1} 100%{transform:scale(0) rotate(40deg);opacity:0} }
   .ghost { opacity:.45; pointer-events:none; }
+  .airow.off { display:none; }
+  .thinking { display:inline-block; animation:bob 1s ease-in-out infinite; }
+  @keyframes bob { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-4px)} }
   /* 造型預覽 */
   .overlay { position:fixed; inset:0; background:rgba(60,40,20,.45); display:flex; align-items:center; justify-content:center; z-index:10; }
   .overlay.hidden { display:none; }
@@ -92,6 +95,12 @@
     </div>
     <div class="card wide">
       <div class="settings">
+        <span>對手</span>
+        <select id="sMode"><option value="pvp">👫 兩個人下</option><option value="ai">🤖 跟電腦下</option></select>
+        <span class="airow">電腦拿</span>
+        <select id="sAiColor" class="airow"><option value="2">⚪ 白棋（你先下）</option><option value="1">⚫ 黑棋（電腦先下）</option></select>
+        <span class="airow">難度</span>
+        <select id="sAiLevel" class="airow"><option value="easy">🐣 簡單</option><option value="normal">🦊 普通</option></select>
         <span>棋盤</span>
         <select id="sSize"><option value="9">9 × 9（入門）</option><option value="13">13 × 13</option><option value="19">19 × 19（正式）</option></select>
         <span>貼目</span>
@@ -239,6 +248,242 @@ function finalScore(s, N, dead, komi) {
   return { owner, black, white: white + komi, lead: black - white - komi };
 }
 
+// ================= 電腦對手（簡易 AI） =================
+// 獨立模組：GoAI.think(snap, N, komi, level, onDone) → onDone(位置 或 -1 表示停一手)
+// 之後要換成更強的引擎（例如 KataGo）只要換掉這一段即可。
+const GoAI = (() => {
+  const ctxCache = {};
+  function ctxFor(N) {
+    if (ctxCache[N]) return ctxCache[N];
+    const M = N * N, nb = neighbors(N), dg = [];
+    for (let i = 0; i < M; i++) {
+      const r = Math.floor(i / N), c = i % N, l = [];
+      for (const [dr, dc] of [[-1, -1], [-1, 1], [1, -1], [1, 1]]) {
+        const rr = r + dr, cc = c + dc;
+        if (rr >= 0 && cc >= 0 && rr < N && cc < N) l.push(rr * N + cc);
+      }
+      dg.push(l);
+    }
+    return (ctxCache[N] = { N, M, nb, dg, mark: new Int32Array(M), stamp: 0, stack: new Int32Array(M), stones: new Int32Array(M), gn: 0, lib: -1 });
+  }
+  // 算一塊棋的氣數；棋子放在 ctx.stones[0..gn)，最後看到的一口氣放在 ctx.lib
+  function libs(ctx, b, i) {
+    const st = ++ctx.stamp, col = b[i], nb = ctx.nb, mark = ctx.mark, stack = ctx.stack;
+    let n = 0, L = 0, sp = 0;
+    stack[sp++] = i; mark[i] = st;
+    while (sp) {
+      const p = stack[--sp]; ctx.stones[n++] = p;
+      const l = nb[p];
+      for (let k = 0; k < l.length; k++) {
+        const q = l[k];
+        if (mark[q] === st) continue;
+        if (b[q] === 0) { mark[q] = st; L++; ctx.lib = q; }
+        else if (b[q] === col) { mark[q] = st; stack[sp++] = q; }
+      }
+    }
+    ctx.gn = n;
+    return L;
+  }
+  // 在 b 上直接下子；不合法回傳 -2（棋盤不變），合法回傳新的劫點（沒有則 -1）
+  function play(ctx, b, i, c, ko) {
+    if (b[i] || i === ko) return -2;
+    const o = 3 - c, l = ctx.nb[i];
+    b[i] = c;
+    let cap = 0, capPt = -1;
+    for (let k = 0; k < l.length; k++) {
+      const q = l[k];
+      if (b[q] === o && libs(ctx, b, q) === 0) {
+        for (let m = 0; m < ctx.gn; m++) b[ctx.stones[m]] = 0;
+        cap += ctx.gn; capPt = q;
+      }
+    }
+    const L = libs(ctx, b, i);
+    if (L === 0) { b[i] = 0; return -2; }
+    return (cap === 1 && ctx.gn === 1 && L === 1) ? capPt : -1;
+  }
+  // 是不是自己的「眼」（填了就是笨棋）
+  function isEye(ctx, b, i, c) {
+    const l = ctx.nb[i];
+    for (let k = 0; k < l.length; k++) if (b[l[k]] !== c) return false;
+    const d = ctx.dg[i];
+    let bad = 0;
+    for (let k = 0; k < d.length; k++) if (b[d[k]] === 3 - c) bad++;
+    return d.length === 4 ? bad <= 1 : bad === 0;
+  }
+  // 隨機下到底（會優先吃子、不填自己的眼），回傳黑棋的領先目數
+  function playout(ctx, b, toPlay, ko, last, komi) {
+    const M = ctx.M, nb = ctx.nb;
+    let c = toPlay, passes = 0, moves = 0;
+    const maxMoves = M * 3;
+    while (passes < 2 && moves < maxMoves) {
+      let mv = -1, nk = -2;
+      // 對方剛下的棋旁邊，有沒有可以吃的
+      if (last >= 0) {
+        const l = nb[last];
+        for (let k = 0; k < l.length && mv < 0; k++) {
+          const q = l[k];
+          if (b[q] === 3 - c && libs(ctx, b, q) === 1) {
+            const t = ctx.lib; nk = play(ctx, b, t, c, ko);
+            if (nk !== -2) mv = t;
+          }
+        }
+        if (mv < 0 && b[last] === 3 - c && libs(ctx, b, last) === 1) {
+          const t = ctx.lib; nk = play(ctx, b, t, c, ko);
+          if (nk !== -2) mv = t;
+        }
+      }
+      if (mv < 0) {
+        const start = (Math.random() * M) | 0;
+        for (let k = 0; k < M; k++) {
+          const i = (start + k) % M;
+          if (b[i] || isEye(ctx, b, i, c)) continue;
+          nk = play(ctx, b, i, c, ko);
+          if (nk === -2) continue;
+          mv = i; break;
+        }
+      }
+      if (mv < 0) { passes++; ko = -1; last = -1; }
+      else { passes = 0; ko = nk; last = mv; }
+      c = 3 - c; moves++;
+    }
+    // 數子（子＋只被一方包圍的空點）
+    let score = -komi;
+    for (let i = 0; i < M; i++) {
+      if (b[i] === 1) score++;
+      else if (b[i] === 2) score--;
+      else {
+        const l = nb[i]; let bl = 0, wh = 0;
+        for (let k = 0; k < l.length; k++) { if (b[l[k]] === 1) bl++; else if (b[l[k]] === 2) wh++; }
+        if (bl && !wh) score++; else if (wh && !bl) score--;
+      }
+    }
+    return score;
+  }
+  // 給每個合法點打分（人類棋感的小規則）
+  function candidates(snap, N, komi) {
+    const ctx = ctxFor(N), M = ctx.M, me = snap.toPlay, op = 3 - me, b0 = snap.board;
+    const est = estimate(snap, N, komi);
+    let stonesOnBoard = 0;
+    for (let i = 0; i < M; i++) if (b0[i]) stonesOnBoard++;
+    const early = stonesOnBoard < M * 0.12;
+    // 先幫每塊棋編號，記下氣數和大小
+    const gid = new Int32Array(M).fill(-1), gL = [], gN = [];
+    for (let i = 0; i < M; i++) {
+      if (!b0[i] || gid[i] >= 0) continue;
+      const L = libs(ctx, b0, i);
+      for (let m = 0; m < ctx.gn; m++) gid[ctx.stones[m]] = gL.length;
+      gL.push(L); gN.push(ctx.gn);
+    }
+    const out = [];
+    const b = new Int8Array(M);
+    for (let i = 0; i < M; i++) {
+      if (b0[i]) continue;
+      if (isEye(ctx, b0, i, me)) continue;
+      b.set(b0);
+      const nk = play(ctx, b, i, me, snap.ko);
+      if (nk === -2) continue;
+      let sc = 0;
+      // 吃子
+      let captured = 0;
+      for (let k = 0; k < M; k++) if (b0[k] === op && !b[k]) captured++;
+      if (captured) sc += 10 + 3 * captured;
+      // 救自己被叫吃的棋
+      const myL = libs(ctx, b, i), myN = ctx.gn;
+      if (myL >= 2) {
+        let saved = 0; const done = [];
+        for (const q of ctx.nb[i]) {
+          const g = gid[q];
+          if (b0[q] === me && gL[g] === 1 && !done.includes(g)) { done.push(g); saved += gN[g]; }
+        }
+        if (saved) sc += 8 + 2 * saved;
+      }
+      // 自己送吃
+      if (myL === 1 && !captured) sc -= 6 + 3 * myN;
+      else if (myL === 2 && myN >= 4) sc -= 2;
+      // 叫吃對方
+      for (const q of ctx.nb[i]) if (b[q] === op && libs(ctx, b, q) === 1) sc += 3 + Math.min(ctx.gn, 5);
+      // 位置感
+      const r = Math.floor(i / N), c = i % N, line = Math.min(r, c, N - 1 - r, N - 1 - c);
+      if (early) {
+        if (line === 0) sc -= 4; else if (line === 1) sc -= 1.5;
+        else if (line === 2 || (line === 3 && N >= 13)) sc += 2;
+      } else if (line === 0 && !captured) sc -= 1;
+      // 靠近棋子比較有意義；太早貼在對方棋子上不好
+      let near = 0;
+      for (let dr = -2; dr <= 2; dr++) for (let dc = -2; dc <= 2; dc++) {
+        const rr = r + dr, cc = c + dc;
+        if (rr >= 0 && cc >= 0 && rr < N && cc < N && b0[rr * N + cc]) near++;
+      }
+      if (near) sc += 1; else if (!early) sc -= 1;
+      // 已經是自己的地盤，裡面不用再下
+      if (est.owner[i] === me && !captured) {
+        let opNear = false;
+        for (let dr = -2; dr <= 2 && !opNear; dr++) for (let dc = -2; dc <= 2; dc++) {
+          const rr = r + dr, cc = c + dc;
+          if (rr >= 0 && cc >= 0 && rr < N && cc < N && b0[rr * N + cc] === op) { opNear = true; break; }
+        }
+        if (!opNear) sc -= 6;
+      }
+      if (est.owner[i] === op && !captured && myL <= 2) sc -= 2;
+      out.push({ i, sc, nk });
+    }
+    out.sort((a, b) => b.sc - a.sc);
+    return out;
+  }
+  function think(snap, N, komi, level, onDone) {
+    const me = snap.toPlay;
+    const cands = candidates(snap, N, komi);
+    // 對方停一手、而且我領先 → 我也停，直接數地
+    const est = estimate(snap, N, komi);
+    const myLead = me === 1 ? est.lead : -est.lead;
+    if (!cands.length || cands[0].sc < -3 || (snap.passes === 1 && myLead > 0)) return setTimeout(() => onDone(-1), 300);
+    if (level === "easy") {
+      // 簡單：看規則挑，加很多隨機，偶爾下得比較隨便
+      const pool = cands.filter((c) => c.sc > cands[0].sc - 6).slice(0, 8);
+      const pick = Math.random() < 0.25
+        ? pool[(Math.random() * pool.length) | 0]
+        : pool.map((c) => ({ c, v: c.sc + Math.random() * 6 })).sort((a, b) => b.v - a.v)[0].c;
+      return setTimeout(() => onDone(pick.i), 450);
+    }
+    // 普通：前幾名候選點各自隨機下很多盤到底，挑勝率最高的
+    const ctx = ctxFor(N), M = ctx.M;
+    const K = Math.min(cands.length, N <= 9 ? 12 : 10);
+    const top = cands.slice(0, K).map((c) => ({ ...c, n: 0, w: 0 }));
+    const budget = (N <= 9 ? 1500 : N <= 13 ? 2000 : 2500) * GoAI.timeScale;
+    const t0 = performance.now();
+    const b = new Int8Array(M), after = top.map((c) => {
+      const bb = snap.board.slice(); play(ctx, bb, c.i, me, snap.ko); return bb;
+    });
+    let total = 0;
+    function step() {
+      const tEnd = performance.now() + 25;
+      while (performance.now() < tEnd) {
+        // UCB 挑一個候選點來試
+        let best = null, bv = -1;
+        for (const c of top) {
+          const v = c.n === 0 ? 1e9 + c.sc : c.w / c.n + 0.6 * Math.sqrt(Math.log(total + 1) / c.n) + 0.02 * c.sc / (1 + c.n * 0.05);
+          if (v > bv) { bv = v; best = c; }
+        }
+        const k = top.indexOf(best);
+        b.set(after[k]);
+        const score = playout(ctx, b, 3 - me, best.nk, best.i, komi);
+        best.n++; total++;
+        if ((me === 1 && score > 0) || (me === 2 && score < 0)) best.w++;
+      }
+      if (performance.now() - t0 < budget) return setTimeout(step, 0);
+      let pick = top[0], pv = -1;
+      for (const c of top) {
+        const v = c.n ? c.w / c.n + 0.01 * c.sc : -1;
+        if (v > pv) { pv = v; pick = c; }
+      }
+      GoAI.lastInfo = { playouts: total, winrate: pick.n ? pick.w / pick.n : 0 };
+      onDone(pick.i);
+    }
+    setTimeout(step, 0);
+  }
+  return { think, candidates, lastInfo: null, timeScale: 1 };
+})();
+
 // ================= 棋子造型 =================
 const THEMES = {
   classic: "😊 圓圓臉",
@@ -339,7 +584,8 @@ const DEFS = `<defs>
 const svg = document.getElementById("board");
 function readStore(k) { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } }
 const settings = Object.assign(
-  { size: 9, komi: 7.5, theme: "classic", numbers: false, territory: false, hands: true, faces: true, sound: true },
+  { size: 9, komi: 7.5, theme: "classic", numbers: false, territory: false, hands: true, faces: true, sound: true,
+    mode: "pvp", aiColor: 2, aiLevel: "easy" },
   readStore("gk-settings") || {}
 );
 // ================= 音效（用 Web Audio 現場合成，不需要音檔） =================
@@ -508,7 +754,10 @@ function renderPanel() {
   const who = s.toPlay === 1 ? "黑棋" : "白棋";
   document.getElementById("turn").innerHTML =
     `<svg viewBox="-.5 -.65 1 1.15">${DEFS}${stoneSVG(0, 0, s.toPlay, "calm", settings.theme, { still: true })}</svg>` +
-    (scoring ? "數地中：點死掉的棋子" : `輪到 ${who}`);
+    (scoring ? "數地中：點死掉的棋子"
+      : settings.mode !== "ai" ? `輪到 ${who}`
+      : s.toPlay === settings.aiColor ? `<span class="thinking">🤖</span> 電腦在想…`
+      : `輪到你（${who}）`);
   document.getElementById("stats").innerHTML =
     `第 <b>${s.n}</b> 手<br>黑棋吃掉 <b>${s.caps[1]}</b> 顆<br>白棋吃掉 <b>${s.caps[2]}</b> 顆`;
   let e, title;
@@ -525,7 +774,8 @@ function renderPanel() {
   document.getElementById("bBack5").disabled = game.ptr === 0;
   document.getElementById("bRedo").disabled = game.ptr >= game.hist.length - 1;
   document.getElementById("bScore").textContent = scoring ? "▶ 繼續下" : "🧮 數地";
-  document.getElementById("bPass").disabled = !!scoring;
+  document.getElementById("bPass").disabled = !!scoring || aiBusy;
+  document.getElementById("bScore").disabled = aiBusy;
 }
 
 // ================= 操作 =================
@@ -546,8 +796,13 @@ svg.addEventListener("pointerup", (ev) => {
     for (const k of g.stones) isDead ? scoring.dead.delete(k) : scoring.dead.add(k);
     sfx("button"); render(); return;
   }
+  if (aiBusy || isAITurn()) { say("電腦在想喔，等一下下～"); return; }
+  if (doMove(i)) setTimeout(maybeAI, 60);
+});
+function doMove(i) {
+  const s = cur(), N = game.size;
   const res = playOn(s, i, N);
-  if (!res.ok) { sfx("error"); say(res.why); return; }
+  if (!res.ok) { sfx("error"); say(res.why); return false; }
   sfx("stone");
   if (res.captured.length) sfx("capture", res.captured.length);
   commit(res.snap, i);
@@ -558,7 +813,8 @@ svg.addEventListener("pointerup", (ev) => {
   }
   justPlayed = true; hover = -1;
   render();
-});
+  return true;
+}
 svg.addEventListener("pointermove", (ev) => {
   if (ev.pointerType !== "mouse") return;
   const i = pointFromEvent(ev);
@@ -567,42 +823,79 @@ svg.addEventListener("pointermove", (ev) => {
 svg.addEventListener("pointerleave", () => { if (hover >= 0) { hover = -1; render(); } });
 
 function stepBack(k) {
-  scoring = null; captureFx = [];
-  game.ptr = Math.max(0, game.ptr - k); saveAll(); render();
+  cancelAI(); scoring = null; captureFx = [];
+  game.ptr = Math.max(0, game.ptr - k);
+  // 跟電腦下時，退回到輪到你的時候
+  if (settings.mode === "ai" && cur().toPlay === settings.aiColor && game.ptr > 0) game.ptr--;
+  saveAll(); render(); maybeAI();
 }
 document.getElementById("bUndo").onclick = () => stepBack(1);
 document.getElementById("bBack5").onclick = () => stepBack(5);
 document.getElementById("bRedo").onclick = () => {
-  if (game.ptr < game.hist.length - 1) { scoring = null; game.ptr++; justPlayed = true; saveAll(); render(); }
+  if (game.ptr < game.hist.length - 1) {
+    cancelAI(); scoring = null; game.ptr++;
+    if (settings.mode === "ai" && cur().toPlay === settings.aiColor && game.ptr < game.hist.length - 1) game.ptr++;
+    justPlayed = true; saveAll(); render(); maybeAI();
+  }
 };
 document.getElementById("bPass").onclick = () => {
+  if (aiBusy || isAITurn()) return;
+  doPass();
+  setTimeout(maybeAI, 60);
+};
+function doPass() {
   const s = cur(), ns = passOn(s);
   commit(ns, -1);
   say(`${s.toPlay === 1 ? "黑棋" : "白棋"}停一手`, true);
   if (ns.passes >= 2) { scoring = { dead: new Set() }; sfx("end"); say("雙方都停手了，來數地吧！點死掉的棋子", true); }
   render();
-};
+}
+
+// ================= 跟電腦下 =================
+let aiBusy = false, aiToken = 0;
+function isAITurn() { return settings.mode === "ai" && !scoring && cur().toPlay === settings.aiColor; }
+function cancelAI() { aiToken++; aiBusy = false; }
+function maybeAI() {
+  if (aiBusy || !isAITurn() || cur().passes >= 2) return;
+  aiBusy = true;
+  const tok = ++aiToken;
+  renderPanel();
+  GoAI.think(cur(), game.size, game.komi, settings.aiLevel, (mv) => {
+    if (tok !== aiToken) return; // 中途悔棋或換設定，就不下了
+    aiBusy = false;
+    if (!isAITurn()) { renderPanel(); return; }
+    if (mv < 0) { doPass(); return; }
+    if (!doMove(mv)) doPass();
+  });
+}
 document.getElementById("bScore").onclick = () => {
+  if (aiBusy) return;
   scoring = scoring ? null : { dead: new Set() };
   if (scoring) say("點一下死掉的棋子，會把整塊標記成死子", true);
-  render();
+  render(); maybeAI();
 };
 document.getElementById("bNew").onclick = () => {
-  const go = () => { newGame(settings.size, settings.komi); saveAll(); render(); };
+  const go = () => { cancelAI(); newGame(settings.size, settings.komi); saveAll(); render(); maybeAI(); };
   game.moves.length ? askConfirm("要開始新的一局嗎？", go) : go();
 };
 
 // 設定
+const sMode = document.getElementById("sMode"), sAiColor = document.getElementById("sAiColor"), sAiLevel = document.getElementById("sAiLevel");
+sMode.onchange = () => { cancelAI(); settings.mode = sMode.value; saveAll(); syncControls(); render(); maybeAI(); };
+sAiColor.onchange = () => { cancelAI(); settings.aiColor = +sAiColor.value; saveAll(); render(); maybeAI(); };
+sAiLevel.onchange = () => { settings.aiLevel = sAiLevel.value; saveAll(); };
 const sSize = document.getElementById("sSize"), sKomi = document.getElementById("sKomi"), sTheme = document.getElementById("sTheme");
 for (const [k, v] of Object.entries(THEMES)) sTheme.insertAdjacentHTML("beforeend", `<option value="${k}">${v}</option>`);
 function syncControls() {
   sSize.value = game.size; sKomi.value = game.komi; sTheme.value = settings.theme;
+  sMode.value = settings.mode; sAiColor.value = settings.aiColor; sAiLevel.value = settings.aiLevel;
+  document.querySelectorAll(".airow").forEach((el) => el.classList.toggle("off", settings.mode !== "ai"));
   for (const [id, key] of [["tNumbers", "numbers"], ["tTerritory", "territory"], ["tHands", "hands"], ["tFaces", "faces"], ["tSound", "sound"]])
     document.getElementById(id).checked = settings[key];
 }
 sSize.onchange = () => {
   const n = +sSize.value;
-  const go = () => { settings.size = n; newGame(n, settings.komi); saveAll(); syncControls(); render(); };
+  const go = () => { cancelAI(); settings.size = n; newGame(n, settings.komi); saveAll(); syncControls(); render(); maybeAI(); };
   if (!game.moves.length) return go();
   sSize.value = game.size;
   askConfirm(`換成 ${n} 路棋盤會開始新的一局，確定嗎？`, go);
@@ -640,6 +933,7 @@ document.getElementById("bCloseGallery").onclick = () => document.getElementById
 if (!loadGame()) newGame(settings.size, settings.komi);
 syncControls();
 render();
+maybeAI();
 if (location.hash === "#gallery") document.getElementById("bGallery").onclick();
 </script>
 </body>
