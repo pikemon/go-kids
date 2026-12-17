@@ -7,7 +7,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="小棋子圍棋">
 <title>小棋子圍棋</title>
-<meta name="claude:search" content="給小朋友玩的圍棋，可以在 iPad 上兩人輪流下，也可以跟電腦下（簡單／普通）。棋子有表情，氣少時會流汗或緊張發抖，相連的棋子會牽手。可選 9、13、19 路棋盤，支援悔棋、手順、自動提子、落子音效、形勢估計與數地。">
+<meta name="claude:search" content="給小朋友玩的圍棋，可以在 iPad 上兩人輪流下，也可以跟電腦下（簡單／普通）。棋子有表情，氣少時會流汗或緊張發抖，相連的棋子會牽手。可選 9、13、19 路棋盤，支援悔棋、手順、自動提子、落子音效、形勢估計，數地時會自動判斷死子。">
 <style>
   :root { --ink:#3b2f2f; --accent:#ff8a5b; --card:#fffaf0; }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
@@ -481,7 +481,60 @@ const GoAI = (() => {
     }
     setTimeout(step, 0);
   }
-  return { think, candidates, lastInfo: null, timeScale: 1 };
+  // 判斷死子：從現在的局面隨機下到底很多次，
+  // 如果一塊棋在大部分的模擬裡都被吃掉（那些點最後歸對方），就當成死子。
+  function deadStones(snap, N, komi, ms = 600) {
+    const ctx = ctxFor(N), M = ctx.M, b0 = snap.board, b = new Int8Array(M);
+    const own = new Float32Array(M); // +1 = 黑的，-1 = 白的
+    const t0 = performance.now();
+    let n = 0;
+    while (n < 64 || (n < 3000 && performance.now() - t0 < ms)) {
+      b.set(b0);
+      playout(ctx, b, n % 2 ? 2 : 1, -1, -1, komi);
+      for (let i = 0; i < M; i++) {
+        if (b[i] === 1) own[i]++;
+        else if (b[i] === 2) own[i]--;
+        else {
+          const l = ctx.nb[i]; let bl = 0, wh = 0;
+          for (let k = 0; k < l.length; k++) { if (b[l[k]] === 1) bl++; else if (b[l[k]] === 2) wh++; }
+          if (bl && !wh) own[i]++; else if (wh && !bl) own[i]--;
+        }
+      }
+      n++;
+    }
+    const dead = new Set(), seen = new Uint8Array(M), info = [];
+    GoAI.lastDeadInfo = info;
+    for (let i = 0; i < M; i++) {
+      if (!b0[i] || seen[i]) continue;
+      libs(ctx, b0, i);
+      const stones = Array.from(ctx.stones.subarray(0, ctx.gn));
+      let sum = 0;
+      for (const k of stones) { seen[k] = 1; sum += own[k] / n; }
+      const mine = (b0[i] === 1 ? sum : -sum) / stones.length; // 1 = 一定活，-1 = 一定死
+      // 隨機模擬在空地很大時不太準，再加一個「人的看法」：
+      // 把這塊棋拿掉，看那裡是不是對方的勢力範圍（小塊棋才用）
+      let inside = 0;
+      if (mine < 0.2 && stones.length <= 10) {
+        const gs = new Set(stones), sg = b0[i] === 1 ? 1 : -1;
+        for (const k of stones) {
+          const r = Math.floor(k / N), c = k % N;
+          let v = 0;
+          for (let dr = -4; dr <= 4; dr++) for (let dc = -4; dc <= 4; dc++) {
+            const d = Math.abs(dr) + Math.abs(dc), rr = r + dr, cc = c + dc;
+            if (d === 0 || d > 4 || rr < 0 || cc < 0 || rr >= N || cc >= N) continue;
+            const q = rr * N + cc;
+            if (b0[q] && !gs.has(q)) v += (b0[q] === 1 ? 1 : -1) * W[d];
+          }
+          if (v * sg <= -1.5) inside++; // 周圍是對方的勢力
+        }
+      }
+      const isDead = mine < -0.4 || (inside >= stones.length * 0.7);
+      info.push([i, stones.length, +mine.toFixed(2), inside, isDead]);
+      if (isDead) for (const k of stones) dead.add(k);
+    }
+    return dead;
+  }
+  return { think, candidates, deadStones, lastInfo: null, timeScale: 1 };
 })();
 
 // ================= 棋子造型 =================
@@ -847,8 +900,18 @@ function doPass() {
   const s = cur(), ns = passOn(s);
   commit(ns, -1);
   say(`${s.toPlay === 1 ? "黑棋" : "白棋"}停一手`, true);
-  if (ns.passes >= 2) { scoring = { dead: new Set() }; sfx("end"); say("雙方都停手了，來數地吧！點死掉的棋子", true); }
+  if (ns.passes >= 2) { startScoring(); sfx("end"); }
   render();
+}
+
+// 進入數地：電腦先自動判斷死子，判斷錯的可以再點一下改
+function startScoring() {
+  let dead = new Set();
+  try { dead = GoAI.deadStones(cur(), game.size, game.komi); } catch (e) { /* 判斷失敗就全部自己點 */ }
+  scoring = { dead };
+  say(dead.size
+    ? `電腦先幫你標了 ${dead.size} 顆死子（半透明的），不對的話點一下就能改`
+    : "沒有看到死子。如果有死掉的棋子，點一下就會整塊標記", true);
 }
 
 // ================= 跟電腦下 =================
@@ -870,8 +933,7 @@ function maybeAI() {
 }
 document.getElementById("bScore").onclick = () => {
   if (aiBusy) return;
-  scoring = scoring ? null : { dead: new Set() };
-  if (scoring) say("點一下死掉的棋子，會把整塊標記成死子", true);
+  if (scoring) scoring = null; else startScoring();
   render(); maybeAI();
 };
 document.getElementById("bNew").onclick = () => {
